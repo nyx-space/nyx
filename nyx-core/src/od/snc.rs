@@ -390,6 +390,7 @@ fn process_noise_rotation_preserves_ric_covariance() {
 fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
     use crate::linalg::U12;
     use anise::constants::frames::EARTH_J2000;
+    use nalgebra::SMatrix;
 
     let orbit = Orbit::cartesian(
         7000.0,
@@ -412,7 +413,14 @@ fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
     let position_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
         propagated[(position_indices[i], position_indices[j])]
     });
-    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().state_dcm();
+    let state_rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap();
+
+    let mut rotation = SMatrix::<f64, 6, 6>::zeros();
+    for offset in (0..6).step_by(3) {
+        rotation
+            .fixed_view_mut::<3, 3>(offset, offset)
+            .copy_from(&state_rotation.rot_mat);
+    }
     let expected =
         rotation * OMatrix::<f64, U6, U6>::from_diagonal(&variances) * step.to_seconds().powi(4)
             / 4.0
