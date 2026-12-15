@@ -215,6 +215,10 @@ where
     where
         DefaultAllocator: Allocator<S> + Allocator<S, S> + Allocator<S, A> + Allocator<A, S>,
     {
+        if delta_t > self.disable_time {
+            return Ok(None);
+        }
+
         if let Some(mut snc_matrix) = self.to_matrix(nominal_orbit.epoch) {
             let noise_dim = A::dim();
             if !noise_dim.is_multiple_of(3) {
@@ -259,10 +263,6 @@ where
                         .copy_from(&dcm.rot_mat);
                 }
                 snc_matrix = &rotation * snc_matrix * &rotation.transpose();
-            }
-
-            if delta_t > self.disable_time {
-                return Ok(None);
             }
 
             // Let's compute the Gamma matrix, an approximation of the time integral
@@ -477,7 +477,6 @@ fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
     let velocity_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
         propagated[(velocity_indices[i], velocity_indices[j])]
     });
-    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().state_dcm();
     let expected = rotation
         * OMatrix::<f64, U6, U6>::from_diagonal(&variances)
         * step.to_seconds().powi(2)
