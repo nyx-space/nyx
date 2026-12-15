@@ -222,6 +222,27 @@ where
         DefaultAllocator: Allocator<S> + Allocator<S, S> + Allocator<S, A> + Allocator<A, S>,
     {
         if let Some(mut snc_matrix) = self.to_matrix(nominal_orbit.epoch) {
+            let noise_dim = A::dim();
+            if !noise_dim.is_multiple_of(3) {
+                return Err(ODError::ODLimitation {
+                    action: format!(
+                        "SNC requires complete acceleration triplets, got {noise_dim} components"
+                    ),
+                });
+            }
+
+            let num_blocks = noise_dim / 3;
+            let required_rows = 6 * num_blocks;
+            let state_rows = S::dim();
+            if state_rows < required_rows {
+                return Err(ODError::ODLimitation {
+                    action: format!(
+                        "SNC with {noise_dim} acceleration components requires at least \
+                         {required_rows} state rows, got {state_rows}"
+                    ),
+                });
+            }
+
             if let Some(local_frame) = self.local_frame {
                 // Rotate the SNC from the definition frame into the state frame.
                 let dcm = nominal_orbit
@@ -238,7 +259,7 @@ where
                 // independent velocity vectors in the same frame so using the same rotation matrix
                 // without cross terms
                 let mut rotation = OMatrix::<f64, A, A>::zeros();
-                for offset in (0..A::dim()).step_by(3) {
+                for offset in (0..noise_dim).step_by(3) {
                     rotation
                         .fixed_view_mut::<3, 3>(offset, offset)
                         .copy_from(&dcm.rot_mat);
@@ -254,7 +275,7 @@ where
             // which assumes that the acceleration is constant between these two measurements.
             let mut gamma = OMatrix::<f64, S, A>::zeros();
             let delta_t = delta_t.to_seconds();
-            for blk in 0..A::dim() / 3 {
+            for blk in 0..num_blocks {
                 for i in 0..3 {
                     let idx_i = i + 6 * blk;
                     let idx_j = i + 3 * blk;
@@ -343,6 +364,37 @@ fn test_snc_init() {
         OVector::<f64, U3>::new(diag_val, diag_val, diag_val)
     );
     assert_eq!(snc_vel.local_frame, Some(LocalFrame::RIC));
+}
+
+#[test]
+fn process_noise_rejects_incompatible_dimensions() {
+    use crate::linalg::{U4, U9, U12};
+    use anise::constants::frames::EARTH_J2000;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000,
+    );
+    let step = Duration::from_seconds(1.0);
+    let incomplete_triplet =
+        ProcessNoise::<U4>::from_diagonal(&[1e-12; 4], step, Some(LocalFrame::RIC));
+    assert!(matches!(
+        incomplete_triplet.propagate::<U12>(orbit, step),
+        Err(ODError::ODLimitation { .. })
+    ));
+
+    let three_triplets =
+        ProcessNoise::<U9>::from_diagonal(&[1e-12; 9], step, Some(LocalFrame::RIC));
+    assert!(matches!(
+        three_triplets.propagate::<U12>(orbit, step),
+        Err(ODError::ODLimitation { .. })
+    ));
 }
 
 #[test]
