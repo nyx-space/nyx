@@ -228,23 +228,23 @@ where
                         action: "rotating SNC from definition frame into state frame",
                     })?;
 
-                // Note: the SNC must be a diagonal matrix, so we only update the diagonals!
+                // A diagonal local covariance generally has cross terms in the state frame.
                 match A::DIM {
                     3 => {
-                        let new_snc = dcm.rot_mat
+                        let rotated_covariance = dcm.rot_mat
                             * snc_matrix.fixed_view::<3, 3>(0, 0)
                             * dcm.rot_mat.transpose();
-                        for i in 0..A::DIM {
-                            snc_matrix[(i, i)] = new_snc[(i, i)];
-                        }
+                        snc_matrix
+                            .fixed_view_mut::<3, 3>(0, 0)
+                            .copy_from(&rotated_covariance);
                     }
                     6 => {
-                        let new_snc = dcm.state_dcm()
-                            * snc_matrix.fixed_view::<6, 6>(0, 0)
-                            * dcm.transpose().state_dcm();
-                        for i in 0..A::DIM {
-                            snc_matrix[(i, i)] = new_snc[(i, i)];
-                        }
+                        let rotation = dcm.state_dcm();
+                        let rotated_covariance =
+                            rotation * snc_matrix.fixed_view::<6, 6>(0, 0) * rotation.transpose();
+                        snc_matrix
+                            .fixed_view_mut::<6, 6>(0, 0)
+                            .copy_from(&rotated_covariance);
                     }
                     _ => {
                         return Err(ODError::ODLimitation {
@@ -352,4 +352,67 @@ fn test_snc_init() {
         OVector::<f64, U3>::new(diag_val, diag_val, diag_val)
     );
     assert_eq!(snc_vel.local_frame, Some(LocalFrame::RIC));
+}
+
+#[test]
+fn process_noise_rotation_preserves_ric_covariance() {
+    use anise::constants::frames::EARTH_J2000;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000,
+    );
+    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().rot_mat;
+    let step = Duration::from_seconds(2.0);
+
+    // Noise confined to one RIC direction must stay in that direction.
+    for axis in 0..3 {
+        let mut variances = OVector::<f64, U3>::zeros();
+        variances[axis] = 4e-12;
+        let noise =
+            ProcessNoise3D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
+        let propagated = noise.propagate::<U6>(orbit, step).unwrap().unwrap();
+        let velocity_covariance =
+            rotation.transpose() * propagated.fixed_view::<3, 3>(3, 3) * rotation;
+        let expected =
+            OMatrix::<f64, U3, U3>::from_diagonal(&variances) * step.to_seconds().powi(2);
+        assert!((velocity_covariance - expected).norm() < 1e-22);
+    }
+}
+
+#[test]
+fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
+    use crate::linalg::U12;
+    use anise::constants::frames::EARTH_J2000;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000,
+    );
+    let step = Duration::from_seconds(1.0);
+    let variances = OVector::<f64, U6>::new(1e-12, 2e-12, 3e-12, 4e-12, 5e-12, 6e-12);
+    let noise = ProcessNoise6D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
+    let propagated = noise.propagate::<U12>(orbit, step).unwrap().unwrap();
+
+    // At a one-second step each velocity block receives the covariance directly.
+    let velocity_indices = [3, 4, 5, 9, 10, 11];
+    let velocity_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
+        propagated[(velocity_indices[i], velocity_indices[j])]
+    });
+    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().state_dcm();
+    let expected =
+        rotation * OMatrix::<f64, U6, U6>::from_diagonal(&variances) * rotation.transpose();
+    assert!((velocity_covariance - expected).norm() < 1e-22);
 }
