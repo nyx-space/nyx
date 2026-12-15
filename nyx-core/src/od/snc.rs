@@ -366,7 +366,7 @@ fn process_noise_rotation_preserves_ric_covariance() {
         6.8,
         2.4,
         Epoch::from_et_seconds(3600.0),
-        EARTH_J2000,
+        EARTH_J2000.with_mu_km3_s2(crate::GMAT_EARTH_GM),
     );
     let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().rot_mat;
     let step = Duration::from_seconds(2.0);
@@ -378,6 +378,15 @@ fn process_noise_rotation_preserves_ric_covariance() {
         let noise =
             ProcessNoise3D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
         let propagated = noise.propagate::<U6>(orbit, step).unwrap().unwrap();
+
+        // compare the position variance by rotating the calculated one back into the RIC frame
+        let position_covariance =
+            rotation.transpose() * propagated.fixed_view::<3, 3>(0, 0) * rotation;
+        let expected =
+            OMatrix::<f64, U3, U3>::from_diagonal(&variances) * step.to_seconds().powi(4) / 4.0;
+        assert!((position_covariance - expected).norm() < 1e-22);
+
+        // compare the velocity variance by rotating the calculated one back into the RIC frame
         let velocity_covariance =
             rotation.transpose() * propagated.fixed_view::<3, 3>(3, 3) * rotation;
         let expected =
@@ -399,20 +408,34 @@ fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
         6.8,
         2.4,
         Epoch::from_et_seconds(3600.0),
-        EARTH_J2000,
+        EARTH_J2000.with_mu_km3_s2(crate::GMAT_EARTH_GM),
     );
-    let step = Duration::from_seconds(1.0);
+    let step = Duration::from_seconds(3.0);
     let variances = OVector::<f64, U6>::new(1e-12, 2e-12, 3e-12, 4e-12, 5e-12, 6e-12);
     let noise = ProcessNoise6D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
     let propagated = noise.propagate::<U12>(orbit, step).unwrap().unwrap();
 
-    // At a one-second step each velocity block receives the covariance directly.
+    // the rotation of the Gamma matrix rotates into a (position, velocity, position, velocity)
+    // vector
+    let position_indices = [0, 1, 2, 6, 7, 8];
+    let position_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
+        propagated[(position_indices[i], position_indices[j])]
+    });
+    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().state_dcm();
+    let expected =
+        rotation * OMatrix::<f64, U6, U6>::from_diagonal(&variances) * step.to_seconds().powi(4)
+            / 4.0
+            * rotation.transpose();
+    assert!((position_covariance - expected).norm() < 1e-22);
+
     let velocity_indices = [3, 4, 5, 9, 10, 11];
     let velocity_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
         propagated[(velocity_indices[i], velocity_indices[j])]
     });
     let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().state_dcm();
-    let expected =
-        rotation * OMatrix::<f64, U6, U6>::from_diagonal(&variances) * rotation.transpose();
+    let expected = rotation
+        * OMatrix::<f64, U6, U6>::from_diagonal(&variances)
+        * step.to_seconds().powi(2)
+        * rotation.transpose();
     assert!((velocity_covariance - expected).norm() < 1e-22);
 }
