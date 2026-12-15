@@ -280,7 +280,7 @@ where
                     // (i + A::dim() * blk, i + 3 * blk)
                     // * \Delta t
                     // (i + 3, i) when blk = 0
-                    // (i + 3, i + 9) when blk = 1 (and I think i + 12 + 3)
+                    // (i + 9, i + 3) when blk = 1
                     // (i + 3 + A::dim() * blk, i + 3 * blk)
                     gamma[(idx_i, idx_j)] = delta_t.powi(2) / 2.0;
                     gamma[(idx_k, idx_j)] = delta_t;
