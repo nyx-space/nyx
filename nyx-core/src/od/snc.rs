@@ -119,6 +119,12 @@ where
             "Not enough values for the size of the SNC matrix"
         );
 
+        assert_eq!(
+            A::dim() % 3,
+            0,
+            "SNC matrix dimensions need to be divisible by three."
+        );
+
         let mut diag = OVector::zeros();
         for (i, v) in values.iter().enumerate() {
             diag[i] = *v;
@@ -228,31 +234,16 @@ where
                         action: "rotating SNC from definition frame into state frame",
                     })?;
 
-                // A diagonal local covariance generally has cross terms in the state frame.
-                match A::DIM {
-                    3 => {
-                        let rotated_covariance = dcm.rot_mat
-                            * snc_matrix.fixed_view::<3, 3>(0, 0)
-                            * dcm.rot_mat.transpose();
-                        snc_matrix
-                            .fixed_view_mut::<3, 3>(0, 0)
-                            .copy_from(&rotated_covariance);
-                    }
-                    6 => {
-                        let rotation = dcm.state_dcm();
-                        let rotated_covariance =
-                            rotation * snc_matrix.fixed_view::<6, 6>(0, 0) * rotation.transpose();
-                        snc_matrix
-                            .fixed_view_mut::<6, 6>(0, 0)
-                            .copy_from(&rotated_covariance);
-                    }
-                    _ => {
-                        return Err(ODError::ODLimitation {
-                            action: "only process noises of size 3x3 or 6x6 are supported"
-                                .to_string(),
-                        });
-                    }
+                // Each 3-term in the process noise is for a velocity vector, we treat them all as
+                // independent velocity vectors in the same frame so using the same rotation matrix
+                // without cross terms
+                let mut rotation = OMatrix::<f64, A, A>::zeros();
+                for offset in (0..A::dim()).step_by(3) {
+                    rotation
+                        .fixed_view_mut::<3, 3>(offset, offset)
+                        .copy_from(&dcm.rot_mat);
                 }
+                snc_matrix = &rotation * snc_matrix * &rotation.transpose();
             }
 
             if delta_t > self.disable_time {
@@ -265,9 +256,9 @@ where
             let delta_t = delta_t.to_seconds();
             for blk in 0..A::dim() / 3 {
                 for i in 0..3 {
-                    let idx_i = i + A::dim() * blk;
+                    let idx_i = i + 6 * blk;
                     let idx_j = i + 3 * blk;
-                    let idx_k = i + 3 + A::dim() * blk;
+                    let idx_k = i + 3 + 6 * blk;
                     // For first block
                     // (0, 0) (1, 1) (2, 2) <=> \Delta t^2/2
                     // (3, 0) (4, 1) (5, 2) <=> \Delta t
@@ -281,7 +272,7 @@ where
                     // * \Delta t
                     // (i + 3, i) when blk = 0
                     // (i + 9, i + 3) when blk = 1
-                    // (i + 3 + A::dim() * blk, i + 3 * blk)
+                    // (i + 3 + 6 * blk, i + 3 * blk)
                     gamma[(idx_i, idx_j)] = delta_t.powi(2) / 2.0;
                     gamma[(idx_k, idx_j)] = delta_t;
                 }
