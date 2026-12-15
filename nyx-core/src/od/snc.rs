@@ -119,12 +119,6 @@ where
             "Not enough values for the size of the SNC matrix"
         );
 
-        assert_eq!(
-            A::dim() % 3,
-            0,
-            "SNC matrix dimensions need to be divisible by three."
-        );
-
         let mut diag = OVector::zeros();
         for (i, v) in values.iter().enumerate() {
             diag[i] = *v;
