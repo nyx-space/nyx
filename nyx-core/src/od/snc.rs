@@ -215,7 +215,32 @@ where
     where
         DefaultAllocator: Allocator<S> + Allocator<S, S> + Allocator<S, A> + Allocator<A, S>,
     {
+        if delta_t > self.disable_time {
+            return Ok(None);
+        }
+
         if let Some(mut snc_matrix) = self.to_matrix(nominal_orbit.epoch) {
+            let noise_dim = A::dim();
+            if !noise_dim.is_multiple_of(3) {
+                return Err(ODError::ODLimitation {
+                    action: format!(
+                        "SNC requires complete acceleration triplets, got {noise_dim} components"
+                    ),
+                });
+            }
+
+            let num_blocks = noise_dim / 3;
+            let required_rows = 6 * num_blocks;
+            let state_rows = S::dim();
+            if state_rows < required_rows {
+                return Err(ODError::ODLimitation {
+                    action: format!(
+                        "SNC with {noise_dim} acceleration components requires at least \
+                         {required_rows} state rows, got {state_rows}"
+                    ),
+                });
+            }
+
             if let Some(local_frame) = self.local_frame {
                 // Rotate the SNC from the definition frame into the state frame.
                 let dcm = nominal_orbit
@@ -228,46 +253,27 @@ where
                         action: "rotating SNC from definition frame into state frame",
                     })?;
 
-                // Note: the SNC must be a diagonal matrix, so we only update the diagonals!
-                match A::DIM {
-                    3 => {
-                        let new_snc = dcm.rot_mat
-                            * snc_matrix.fixed_view::<3, 3>(0, 0)
-                            * dcm.rot_mat.transpose();
-                        for i in 0..A::DIM {
-                            snc_matrix[(i, i)] = new_snc[(i, i)];
-                        }
-                    }
-                    6 => {
-                        let new_snc = dcm.state_dcm()
-                            * snc_matrix.fixed_view::<6, 6>(0, 0)
-                            * dcm.transpose().state_dcm();
-                        for i in 0..A::DIM {
-                            snc_matrix[(i, i)] = new_snc[(i, i)];
-                        }
-                    }
-                    _ => {
-                        return Err(ODError::ODLimitation {
-                            action: "only process noises of size 3x3 or 6x6 are supported"
-                                .to_string(),
-                        });
-                    }
+                // Each 3-term in the process noise is for a velocity vector, we treat them all as
+                // independent velocity vectors in the same frame so using the same rotation matrix
+                // without cross terms
+                let mut rotation = OMatrix::<f64, A, A>::zeros();
+                for offset in (0..noise_dim).step_by(3) {
+                    rotation
+                        .fixed_view_mut::<3, 3>(offset, offset)
+                        .copy_from(&dcm.rot_mat);
                 }
-            }
-
-            if delta_t > self.disable_time {
-                return Ok(None);
+                snc_matrix = &rotation * snc_matrix * &rotation.transpose();
             }
 
             // Let's compute the Gamma matrix, an approximation of the time integral
             // which assumes that the acceleration is constant between these two measurements.
             let mut gamma = OMatrix::<f64, S, A>::zeros();
             let delta_t = delta_t.to_seconds();
-            for blk in 0..A::dim() / 3 {
+            for blk in 0..num_blocks {
                 for i in 0..3 {
-                    let idx_i = i + A::dim() * blk;
+                    let idx_i = i + 6 * blk;
                     let idx_j = i + 3 * blk;
-                    let idx_k = i + 3 + A::dim() * blk;
+                    let idx_k = i + 3 + 6 * blk;
                     // For first block
                     // (0, 0) (1, 1) (2, 2) <=> \Delta t^2/2
                     // (3, 0) (4, 1) (5, 2) <=> \Delta t
@@ -280,8 +286,8 @@ where
                     // (i + A::dim() * blk, i + 3 * blk)
                     // * \Delta t
                     // (i + 3, i) when blk = 0
-                    // (i + 3, i + 9) when blk = 1 (and I think i + 12 + 3)
-                    // (i + 3 + A::dim() * blk, i + 3 * blk)
+                    // (i + 9, i + 3) when blk = 1
+                    // (i + 3 + 6 * blk, i + 3 * blk)
                     gamma[(idx_i, idx_j)] = delta_t.powi(2) / 2.0;
                     gamma[(idx_k, idx_j)] = delta_t;
                 }
@@ -352,4 +358,128 @@ fn test_snc_init() {
         OVector::<f64, U3>::new(diag_val, diag_val, diag_val)
     );
     assert_eq!(snc_vel.local_frame, Some(LocalFrame::RIC));
+}
+
+#[test]
+fn process_noise_rejects_incompatible_dimensions() {
+    use crate::linalg::{U4, U9, U12};
+    use anise::constants::frames::EARTH_J2000;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000,
+    );
+    let step = Duration::from_seconds(1.0);
+    let incomplete_triplet =
+        ProcessNoise::<U4>::from_diagonal(&[1e-12; 4], step, Some(LocalFrame::RIC));
+    assert!(matches!(
+        incomplete_triplet.propagate::<U12>(orbit, step),
+        Err(ODError::ODLimitation { .. })
+    ));
+
+    let three_triplets =
+        ProcessNoise::<U9>::from_diagonal(&[1e-12; 9], step, Some(LocalFrame::RIC));
+    assert!(matches!(
+        three_triplets.propagate::<U12>(orbit, step),
+        Err(ODError::ODLimitation { .. })
+    ));
+}
+
+#[test]
+fn process_noise_rotation_preserves_ric_covariance() {
+    use anise::constants::frames::EARTH_J2000;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000.with_mu_km3_s2(crate::GMAT_EARTH_GM),
+    );
+    let rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap().rot_mat;
+    let step = Duration::from_seconds(2.0);
+
+    // Noise confined to one RIC direction must stay in that direction.
+    for axis in 0..3 {
+        let mut variances = OVector::<f64, U3>::zeros();
+        variances[axis] = 4e-12;
+        let noise =
+            ProcessNoise3D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
+        let propagated = noise.propagate::<U6>(orbit, step).unwrap().unwrap();
+
+        // compare the position variance by rotating the calculated one back into the RIC frame
+        let position_covariance =
+            rotation.transpose() * propagated.fixed_view::<3, 3>(0, 0) * rotation;
+        let expected =
+            OMatrix::<f64, U3, U3>::from_diagonal(&variances) * step.to_seconds().powi(4) / 4.0;
+        assert!((position_covariance - expected).norm() < 1e-22);
+
+        // compare the velocity variance by rotating the calculated one back into the RIC frame
+        let velocity_covariance =
+            rotation.transpose() * propagated.fixed_view::<3, 3>(3, 3) * rotation;
+        let expected =
+            OMatrix::<f64, U3, U3>::from_diagonal(&variances) * step.to_seconds().powi(2);
+        assert!((velocity_covariance - expected).norm() < 1e-22);
+    }
+}
+
+#[test]
+fn six_dimensional_process_noise_preserves_the_full_rotated_covariance() {
+    use crate::linalg::U12;
+    use anise::constants::frames::EARTH_J2000;
+    use nalgebra::SMatrix;
+
+    let orbit = Orbit::cartesian(
+        7000.0,
+        1200.0,
+        900.0,
+        -1.5,
+        6.8,
+        2.4,
+        Epoch::from_et_seconds(3600.0),
+        EARTH_J2000.with_mu_km3_s2(crate::GMAT_EARTH_GM),
+    );
+    let step = Duration::from_seconds(3.0);
+    let variances = OVector::<f64, U6>::new(1e-12, 2e-12, 3e-12, 4e-12, 5e-12, 6e-12);
+    let noise = ProcessNoise6D::from_diagonal(variances.as_slice(), step, Some(LocalFrame::RIC));
+    let propagated = noise.propagate::<U12>(orbit, step).unwrap().unwrap();
+
+    // the rotation of the Gamma matrix rotates into a (position, velocity, position, velocity)
+    // vector
+    let position_indices = [0, 1, 2, 6, 7, 8];
+    let position_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
+        propagated[(position_indices[i], position_indices[j])]
+    });
+    let state_rotation = orbit.dcm_to_inertial(LocalFrame::RIC).unwrap();
+
+    let mut rotation = SMatrix::<f64, 6, 6>::zeros();
+    for offset in (0..6).step_by(3) {
+        rotation
+            .fixed_view_mut::<3, 3>(offset, offset)
+            .copy_from(&state_rotation.rot_mat);
+    }
+    let expected =
+        rotation * OMatrix::<f64, U6, U6>::from_diagonal(&variances) * step.to_seconds().powi(4)
+            / 4.0
+            * rotation.transpose();
+    assert!((position_covariance - expected).norm() < 1e-22);
+
+    let velocity_indices = [3, 4, 5, 9, 10, 11];
+    let velocity_covariance = OMatrix::<f64, U6, U6>::from_fn(|i, j| {
+        propagated[(velocity_indices[i], velocity_indices[j])]
+    });
+    let expected = rotation
+        * OMatrix::<f64, U6, U6>::from_diagonal(&variances)
+        * step.to_seconds().powi(2)
+        * rotation.transpose();
+    assert!((velocity_covariance - expected).norm() < 1e-22);
 }
