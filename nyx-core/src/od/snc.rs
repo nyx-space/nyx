@@ -61,18 +61,19 @@ where
     DefaultAllocator: Allocator<A> + Allocator<A, A>,
 {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        // Format for standard deviation output in mm/s^2.
         let mut fmt_cov = Vec::with_capacity(A::dim());
         if let Some(decay) = &self.decay_diag {
             for (i, dv) in decay.iter().enumerate() {
                 fmt_cov.push(format!(
                     "{:.1e} × exp(- {:.1e} × t)",
-                    self.diag[i] * 1e6,
-                    dv
+                    self.diag[i].sqrt() * 1e6,
+                    dv / 2.0
                 ));
             }
         } else {
             for i in 0..A::dim() {
-                fmt_cov.push(format!("{:.1e}", self.diag[i] * 1e6));
+                fmt_cov.push(format!("{:.1e}", self.diag[i].sqrt() * 1e6));
             }
         }
         write!(
@@ -309,7 +310,9 @@ impl ProcessNoise3D {
     ) -> Self {
         let mut diag = OVector::<f64, U3>::zeros();
         for (i, v) in velocity_noise.iter().enumerate() {
-            diag[i] = *v / noise_duration.to_seconds();
+            let accel_noise_km_s2 = *v / noise_duration.to_seconds();
+            // convert stdev to variance
+            diag[i] = accel_noise_km_s2.powi(2)
         }
 
         Self {
@@ -349,7 +352,7 @@ fn test_snc_init() {
         Some(LocalFrame::RIC),
     );
 
-    let diag_val = 1e-2 / (Unit::Hour * 2).to_seconds();
+    let diag_val = (1e-2 / (Unit::Hour * 2).to_seconds()).powi(2);
     assert_eq!(
         snc_vel
             .to_matrix(Epoch::from_et_seconds(3600.0))
