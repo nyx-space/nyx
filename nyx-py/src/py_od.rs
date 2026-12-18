@@ -110,8 +110,13 @@ impl PyProcessNoise {
         y_decay_s: Option<f64>,
         z_decay_s: Option<f64>,
     ) -> Self {
+        // square values to store variance instead of the supplied standard deviation
         let mut inner = ProcessNoise3D::from_diagonal(
-            &[ax_m_s2 * 1e-3, ay_m_s2 * 1e-3, az_m_s2 * 1e-3],
+            &[
+                (ax_m_s2 * 1e-3).powi(2),
+                (ay_m_s2 * 1e-3).powi(2),
+                (az_m_s2 * 1e-3).powi(2),
+            ],
             disable_time,
             local_frame,
         );
