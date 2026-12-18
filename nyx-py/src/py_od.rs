@@ -88,6 +88,9 @@ impl PyProcessNoise {
 
     /// Create process noise from acceleration standard deviations with optional exponential decay.
     ///
+    /// The decay applies as exp(-d t) to the variance (squared standard deviation), where d is
+    /// x/y/z/_decay_s respectively.
+    ///
     /// :type ax_m_s2: float
     /// :type ay_m_s2: float
     /// :type az_m_s2: float
