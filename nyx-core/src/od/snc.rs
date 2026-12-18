@@ -352,7 +352,7 @@ fn test_snc_init() {
         Some(LocalFrame::RIC),
     );
 
-    let diag_val = 1e-2 / (Unit::Hour * 2).to_seconds();
+    let diag_val = (1e-2 / (Unit::Hour * 2).to_seconds()).powi(2);
     assert_eq!(
         snc_vel
             .to_matrix(Epoch::from_et_seconds(3600.0))
